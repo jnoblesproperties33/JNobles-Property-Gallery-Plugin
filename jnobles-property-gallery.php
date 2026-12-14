@@ -3,7 +3,7 @@
  * Plugin Name:       JNobles Property Gallery
  * Plugin URI:        https://github.com/jnoblesproperties33/JNobles-Property-Gallery-Plugin
  * Description:       Adds a multi-image Media Library gallery and native Property Details fields to Property listings, exposed through the WordPress REST API. No ACF Pro required.
- * Version:           1.1.0
+ * Version:           1.2.0
  * Author:            JNobles Properties
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -20,7 +20,7 @@ final class JNobles_Property_Gallery {
 	const NONCE_NAME          = 'jnobles_property_gallery_nonce';
 	const DETAILS_NONCE_ACTION = 'jnobles_save_property_details';
 	const DETAILS_NONCE_NAME   = 'jnobles_property_details_nonce';
-	const VERSION             = '1.1.0';
+	const VERSION             = '1.2.0';
 
 	public function __construct() {
 		add_action( 'init', array( $this, 'maybe_register_property_post_type' ), 99 );
@@ -28,7 +28,7 @@ final class JNobles_Property_Gallery {
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_assets' ) );
 		add_action( 'save_post_property', array( $this, 'save_gallery' ) );
 		add_action( 'save_post_property', array( $this, 'save_property_details' ) );
-		add_filter( 'rest_prepare_property', array( $this, 'add_property_to_rest_response' ), 10, 3 );
+		add_filter( 'rest_prepare_property', array( $this, 'add_property_to_rest_response' ), 99, 3 );
 	}
 
 	public function maybe_register_property_post_type() {
@@ -60,7 +60,7 @@ final class JNobles_Property_Gallery {
 				'menu_position'     => 5,
 				'capability_type'   => 'post',
 				'supports'          => array( 'title', 'editor', 'thumbnail', 'excerpt' ),
-				'rewrite'           => array( 'slug' => 'properties' ),
+				'rewrite'           => array( 'slug' => 'property' ),
 			)
 		);
 	}
@@ -144,11 +144,13 @@ final class JNobles_Property_Gallery {
 				return true;
 			}
 
-			if ( ! function_exists( 'acf_get_fields' ) ) {
-				continue;
+			$fields = array();
+			if ( isset( $group['fields'] ) && is_array( $group['fields'] ) ) {
+				$fields = $group['fields'];
+			} elseif ( function_exists( 'acf_get_fields' ) ) {
+				$fields = acf_get_fields( isset( $group['ID'] ) ? $group['ID'] : $group );
 			}
 
-			$fields = acf_get_fields( $group );
 			if ( ! is_array( $fields ) ) {
 				continue;
 			}
@@ -197,12 +199,26 @@ final class JNobles_Property_Gallery {
 
 		wp_enqueue_media();
 
-		wp_register_script( 'jnobles-property-gallery-admin', '', array( 'jquery' ), self::VERSION, true );
+		wp_register_script( 'jnobles-property-gallery-admin', '', array( 'jquery', 'jquery-ui-sortable' ), self::VERSION, true );
 		wp_enqueue_script( 'jnobles-property-gallery-admin' );
 
 		$script = <<<'JS'
 jQuery(function ($) {
 	let activeFrame = null;
+
+	function syncIds() {
+		const ordered = $('#jnobles-gallery-preview li').map(function () {
+			return $(this).attr('data-id');
+		}).get();
+		$('#jnobles-gallery-ids').val(ordered.join(','));
+	}
+
+	if ($.fn.sortable) {
+		$('#jnobles-gallery-preview').sortable({
+			cancel: '.jnobles-remove-image',
+			update: syncIds
+		});
+	}
 
 	function renderItems(items) {
 		const $list = $('#jnobles-gallery-preview');
@@ -243,8 +259,10 @@ jQuery(function ($) {
 			const selection = activeFrame.state().get('selection');
 			ids.forEach(function (id) {
 				const attachment = wp.media.attachment(id);
-				attachment.fetch();
 				selection.add(attachment);
+				attachment.fetch().done(function () {
+					selection.add(attachment);
+				});
 			});
 		});
 
@@ -288,7 +306,7 @@ JS;
 		wp_add_inline_style(
 			'jnobles-property-gallery-admin-style',
 			'#jnobles-gallery-preview{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 0;padding:0;list-style:none}' .
-			'#jnobles-gallery-preview li{position:relative;width:110px;height:90px;border:1px solid #ccd0d4;background:#f6f7f7;padding:3px}' .
+			'#jnobles-gallery-preview li{position:relative;width:110px;height:90px;border:1px solid #ccd0d4;background:#f6f7f7;padding:3px;cursor:grab}' .
 			'#jnobles-gallery-preview img{width:100%;height:100%;object-fit:cover}' .
 			'#jnobles-gallery-preview .jnobles-remove-image{position:absolute;right:2px;top:2px;background:#fff;padding:2px 5px}' .
 			'.jnobles-field{display:grid;grid-template-columns:190px 1fr;gap:8px 16px;align-items:start;padding:10px 0;border-bottom:1px solid #eee}' .
@@ -305,6 +323,7 @@ JS;
 		foreach ( $this->get_property_fields() as $field ) {
 			$key   = $field['key'];
 			$value = get_post_meta( $post->ID, $key, true );
+			$value = is_scalar( $value ) ? (string) $value : '';
 			$name  = 'jnobles_field_' . $key;
 			$id    = 'jnobles-field-' . $key;
 			?>
@@ -348,7 +367,7 @@ JS;
 
 		wp_nonce_field( self::NONCE_ACTION, self::NONCE_NAME );
 		?>
-		<p><?php esc_html_e( 'Select multiple images from the WordPress Media Library. Drag-and-drop ordering is not included in this version.', 'jnobles-property-gallery' ); ?></p>
+		<p><?php esc_html_e( 'Select multiple images from the WordPress Media Library. Drag thumbnails to reorder them.', 'jnobles-property-gallery' ); ?></p>
 		<input
 			type="hidden"
 			id="jnobles-gallery-ids"
@@ -377,7 +396,7 @@ JS;
 	}
 
 	private function verify_save_request( $post_id, $nonce_name, $nonce_action ) {
-		$nonce = isset( $_POST[ $nonce_name ] ) ? sanitize_text_field( wp_unslash( $_POST[ $nonce_name ] ) ) : '';
+		$nonce = isset( $_POST[ $nonce_name ] ) && is_scalar( $_POST[ $nonce_name ] ) ? sanitize_text_field( wp_unslash( $_POST[ $nonce_name ] ) ) : '';
 		if ( ! wp_verify_nonce( $nonce, $nonce_action ) ) {
 			return false;
 		}
@@ -398,7 +417,7 @@ JS;
 			return;
 		}
 
-		$raw_ids = isset( $_POST['jnobles_gallery_ids'] )
+		$raw_ids = isset( $_POST['jnobles_gallery_ids'] ) && is_scalar( $_POST['jnobles_gallery_ids'] )
 			? sanitize_text_field( wp_unslash( $_POST['jnobles_gallery_ids'] ) )
 			: '';
 
@@ -443,20 +462,38 @@ JS;
 			}
 
 			$raw = isset( $_POST[ $name ] ) ? wp_unslash( $_POST[ $name ] ) : '';
+			$raw = is_scalar( $raw ) ? trim( (string) $raw ) : '';
 
 			if ( in_array( $key, $int_fields, true ) ) {
-				$value = absint( $raw );
-				if ( '' === $raw || null === $raw ) {
-					delete_post_meta( $post_id, $key );
-				} else {
-					update_post_meta( $post_id, $key, $value );
-				}
-			} elseif ( in_array( $key, $float_fields, true ) ) {
-				$raw = is_scalar( $raw ) ? trim( (string) $raw ) : '';
 				if ( '' === $raw || ! is_numeric( $raw ) ) {
 					delete_post_meta( $post_id, $key );
 				} else {
-					update_post_meta( $post_id, $key, (float) $raw );
+					update_post_meta( $post_id, $key, absint( $raw ) );
+				}
+			} elseif ( in_array( $key, $float_fields, true ) ) {
+				if ( '' === $raw || ! is_numeric( $raw ) ) {
+					delete_post_meta( $post_id, $key );
+				} else {
+					$number = (float) $raw;
+					$invalid = $number < 0 && in_array( $key, array( 'price_ngn', 'size_sqm' ), true );
+					$invalid = $invalid || ( 'lat' === $key && ( $number < -90 || $number > 90 ) );
+					$invalid = $invalid || ( 'lng' === $key && ( $number < -180 || $number > 180 ) );
+					if ( $invalid ) {
+						delete_post_meta( $post_id, $key );
+					} else {
+						update_post_meta( $post_id, $key, $number );
+					}
+				}
+			} elseif ( 'select' === $field['type'] ) {
+				$value    = sanitize_text_field( $raw );
+				$existing = get_post_meta( $post_id, $key, true );
+				$choices  = isset( $field['choices'] ) && is_array( $field['choices'] ) ? $field['choices'] : array();
+				if ( '' === $value ) {
+					delete_post_meta( $post_id, $key );
+				} elseif ( isset( $choices[ $value ] ) || $value === $existing ) {
+					update_post_meta( $post_id, $key, $value );
+				} else {
+					delete_post_meta( $post_id, $key );
 				}
 			} elseif ( 'textarea' === $field['type'] ) {
 				$value = sanitize_textarea_field( $raw );
@@ -522,9 +559,9 @@ JS;
 			if ( 'true_false' === $field['type'] ) {
 				$values[ $key ] = ( '1' === (string) $raw || 1 === $raw || true === $raw );
 			} elseif ( in_array( $key, $int_fields, true ) ) {
-				$values[ $key ] = '' === $raw ? null : (int) $raw;
+				$values[ $key ] = is_scalar( $raw ) && '' !== $raw ? (int) $raw : null;
 			} elseif ( in_array( $key, $float_fields, true ) ) {
-				$values[ $key ] = '' === $raw ? null : (float) $raw;
+				$values[ $key ] = is_scalar( $raw ) && '' !== $raw ? (float) $raw : null;
 			} else {
 				$values[ $key ] = is_scalar( $raw ) ? (string) $raw : '';
 			}
@@ -548,8 +585,7 @@ JS;
 		}
 
 		foreach ( $fields as $key => $value ) {
-			$raw = get_post_meta( $post->ID, $key, true );
-			if ( '' === $raw && array_key_exists( $key, $response->data['acf'] ) ) {
+			if ( array_key_exists( $key, $response->data['acf'] ) ) {
 				continue;
 			}
 			$response->data['acf'][ $key ] = $value;
