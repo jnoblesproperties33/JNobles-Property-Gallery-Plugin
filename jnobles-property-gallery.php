@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       JNobles Property Gallery
  * Plugin URI:        https://github.com/jnoblesproperties33/JNobles-Property-Gallery-Plugin
- * Description:       Adds a multi-image Media Library gallery to Property listings and exposes it through the WordPress REST API.
- * Version:           1.0.0
+ * Description:       Adds a multi-image Media Library gallery and native Property Details fields to Property listings, exposed through the WordPress REST API. No ACF Pro required.
+ * Version:           1.1.0
  * Author:            JNobles Properties
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -15,19 +15,166 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class JNobles_Property_Gallery {
-	const META_KEY      = '_jnobles_property_gallery_ids';
-	const NONCE_ACTION  = 'jnobles_save_property_gallery';
-	const NONCE_NAME    = 'jnobles_property_gallery_nonce';
-	const VERSION       = '1.0.0';
+	const META_KEY            = '_jnobles_property_gallery_ids';
+	const NONCE_ACTION        = 'jnobles_save_property_gallery';
+	const NONCE_NAME          = 'jnobles_property_gallery_nonce';
+	const DETAILS_NONCE_ACTION = 'jnobles_save_property_details';
+	const DETAILS_NONCE_NAME   = 'jnobles_property_details_nonce';
+	const VERSION             = '1.1.0';
 
 	public function __construct() {
-		add_action( 'add_meta_boxes_property', array( $this, 'add_meta_box' ) );
+		add_action( 'init', array( $this, 'maybe_register_property_post_type' ), 99 );
+		add_action( 'add_meta_boxes_property', array( $this, 'add_meta_boxes' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_assets' ) );
 		add_action( 'save_post_property', array( $this, 'save_gallery' ) );
-		add_filter( 'rest_prepare_property', array( $this, 'add_gallery_to_rest_response' ), 10, 3 );
+		add_action( 'save_post_property', array( $this, 'save_property_details' ) );
+		add_filter( 'rest_prepare_property', array( $this, 'add_property_to_rest_response' ), 10, 3 );
 	}
 
-	public function add_meta_box() {
+	public function maybe_register_property_post_type() {
+		if ( post_type_exists( 'property' ) ) {
+			return;
+		}
+
+		register_post_type(
+			'property',
+			array(
+				'labels'            => array(
+					'name'               => __( 'Properties', 'jnobles-property-gallery' ),
+					'singular_name'      => __( 'Property', 'jnobles-property-gallery' ),
+					'add_new'            => __( 'Add New', 'jnobles-property-gallery' ),
+					'add_new_item'       => __( 'Add New Property', 'jnobles-property-gallery' ),
+					'edit_item'          => __( 'Edit Property', 'jnobles-property-gallery' ),
+					'new_item'           => __( 'New Property', 'jnobles-property-gallery' ),
+					'view_item'          => __( 'View Property', 'jnobles-property-gallery' ),
+					'search_items'       => __( 'Search Properties', 'jnobles-property-gallery' ),
+					'not_found'          => __( 'No properties found', 'jnobles-property-gallery' ),
+					'not_found_in_trash' => __( 'No properties found in Trash', 'jnobles-property-gallery' ),
+					'menu_name'          => __( 'Properties', 'jnobles-property-gallery' ),
+				),
+				'public'            => true,
+				'has_archive'       => true,
+				'show_in_rest'      => true,
+				'rest_base'         => 'property',
+				'menu_icon'         => 'dashicons-building',
+				'menu_position'     => 5,
+				'capability_type'   => 'post',
+				'supports'          => array( 'title', 'editor', 'thumbnail', 'excerpt' ),
+				'rewrite'           => array( 'slug' => 'properties' ),
+			)
+		);
+	}
+
+	private function get_property_fields() {
+		$corridor_choices = apply_filters(
+			'jnobles_property_corridor_choices',
+			array(
+				'Lagos Island'   => __( 'Lagos Island', 'jnobles-property-gallery' ),
+				'Lagos Mainland' => __( 'Lagos Mainland', 'jnobles-property-gallery' ),
+				'Nationwide'     => __( 'Nationwide', 'jnobles-property-gallery' ),
+			)
+		);
+
+		$category_choices = apply_filters(
+			'jnobles_property_category_choices',
+			array(
+				'Houses for Sale'           => __( 'Houses for Sale', 'jnobles-property-gallery' ),
+				'Houses for Rent'           => __( 'Houses for Rent', 'jnobles-property-gallery' ),
+				'Land for Sale'             => __( 'Land for Sale', 'jnobles-property-gallery' ),
+				'Commercial Properties'     => __( 'Commercial Properties', 'jnobles-property-gallery' ),
+				'Residential Apartments'    => __( 'Residential Apartments', 'jnobles-property-gallery' ),
+				'Luxury Properties'         => __( 'Luxury Properties', 'jnobles-property-gallery' ),
+				'Office Spaces'             => __( 'Office Spaces', 'jnobles-property-gallery' ),
+				'Development Opportunities' => __( 'Development Opportunities', 'jnobles-property-gallery' ),
+			)
+		);
+
+		$transaction_type_choices = apply_filters(
+			'jnobles_property_transaction_type_choices',
+			array(
+				'Buy'        => __( 'Buy', 'jnobles-property-gallery' ),
+				'Rent'       => __( 'Rent', 'jnobles-property-gallery' ),
+				'Lease'      => __( 'Lease', 'jnobles-property-gallery' ),
+				'Investment' => __( 'Investment', 'jnobles-property-gallery' ),
+			)
+		);
+
+		$availability_choices = apply_filters(
+			'jnobles_property_availability_choices',
+			array(
+				'Available'   => __( 'Available', 'jnobles-property-gallery' ),
+				'Under Offer' => __( 'Under Offer', 'jnobles-property-gallery' ),
+				'Sold / Leased' => __( 'Sold / Leased', 'jnobles-property-gallery' ),
+			)
+		);
+
+		return array(
+			array( 'key' => 'reference', 'label' => __( 'Property Reference', 'jnobles-property-gallery' ), 'type' => 'text' ),
+			array( 'key' => 'price_ngn', 'label' => __( 'Property Price (NGN)', 'jnobles-property-gallery' ), 'type' => 'number' ),
+			array( 'key' => 'price_note', 'label' => __( 'Price Note', 'jnobles-property-gallery' ), 'type' => 'text' ),
+			array( 'key' => 'location', 'label' => __( 'Location', 'jnobles-property-gallery' ), 'type' => 'text' ),
+			array( 'key' => 'corridor', 'label' => __( 'Corridor', 'jnobles-property-gallery' ), 'type' => 'select', 'choices' => $corridor_choices ),
+			array( 'key' => 'category', 'label' => __( 'Category', 'jnobles-property-gallery' ), 'type' => 'select', 'choices' => $category_choices ),
+			array( 'key' => 'transaction_type', 'label' => __( 'Transaction Type', 'jnobles-property-gallery' ), 'type' => 'select', 'choices' => $transaction_type_choices ),
+			array( 'key' => 'bedrooms', 'label' => __( 'Bedrooms', 'jnobles-property-gallery' ), 'type' => 'number' ),
+			array( 'key' => 'bathrooms', 'label' => __( 'Bathrooms', 'jnobles-property-gallery' ), 'type' => 'number' ),
+			array( 'key' => 'size_sqm', 'label' => __( 'Property Size (SQM)', 'jnobles-property-gallery' ), 'type' => 'number' ),
+			array( 'key' => 'size_label', 'label' => __( 'Size Label', 'jnobles-property-gallery' ), 'type' => 'text' ),
+			array( 'key' => 'facilities', 'label' => __( 'Facilities', 'jnobles-property-gallery' ), 'type' => 'textarea' ),
+			array( 'key' => 'features', 'label' => __( 'Features', 'jnobles-property-gallery' ), 'type' => 'textarea' ),
+			array( 'key' => 'featured', 'label' => __( 'Featured Property', 'jnobles-property-gallery' ), 'type' => 'true_false' ),
+			array( 'key' => 'availability', 'label' => __( 'Availability', 'jnobles-property-gallery' ), 'type' => 'select', 'choices' => $availability_choices ),
+			array( 'key' => 'lat', 'label' => __( 'Latitude', 'jnobles-property-gallery' ), 'type' => 'number' ),
+			array( 'key' => 'lng', 'label' => __( 'Longitude', 'jnobles-property-gallery' ), 'type' => 'number' ),
+		);
+	}
+
+	private function acf_property_group_exists() {
+		if ( ! function_exists( 'acf_get_field_groups' ) ) {
+			return false;
+		}
+
+		$groups = acf_get_field_groups();
+		if ( ! is_array( $groups ) ) {
+			return false;
+		}
+
+		foreach ( $groups as $group ) {
+			if ( isset( $group['title'] ) && 'Property Information' === $group['title'] ) {
+				return true;
+			}
+
+			if ( ! function_exists( 'acf_get_fields' ) ) {
+				continue;
+			}
+
+			$fields = acf_get_fields( $group );
+			if ( ! is_array( $fields ) ) {
+				continue;
+			}
+
+			foreach ( $fields as $field ) {
+				if ( isset( $field['name'] ) && in_array( $field['name'], array( 'price_ngn', 'reference' ), true ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	public function add_meta_boxes() {
+		if ( ! $this->acf_property_group_exists() ) {
+			add_meta_box(
+				'jnobles-property-details',
+				__( 'Property Details & Information', 'jnobles-property-gallery' ),
+				array( $this, 'render_details_meta_box' ),
+				'property',
+				'normal',
+				'high'
+			);
+		}
+
 		add_meta_box(
 			'jnobles-property-gallery',
 			__( 'Property Gallery', 'jnobles-property-gallery' ),
@@ -143,8 +290,56 @@ JS;
 			'#jnobles-gallery-preview{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 0;padding:0;list-style:none}' .
 			'#jnobles-gallery-preview li{position:relative;width:110px;height:90px;border:1px solid #ccd0d4;background:#f6f7f7;padding:3px}' .
 			'#jnobles-gallery-preview img{width:100%;height:100%;object-fit:cover}' .
-			'#jnobles-gallery-preview .jnobles-remove-image{position:absolute;right:2px;top:2px;background:#fff;padding:2px 5px}'
+			'#jnobles-gallery-preview .jnobles-remove-image{position:absolute;right:2px;top:2px;background:#fff;padding:2px 5px}' .
+			'.jnobles-field{display:grid;grid-template-columns:190px 1fr;gap:8px 16px;align-items:start;padding:10px 0;border-bottom:1px solid #eee}' .
+			'.jnobles-field:last-child{border-bottom:0}' .
+			'.jnobles-field label{font-weight:600;padding-top:4px}' .
+			'.jnobles-field input[type=text],.jnobles-field input[type=number],.jnobles-field select,.jnobles-field textarea{width:100%;max-width:560px}' .
+			'@media(max-width:782px){.jnobles-field{grid-template-columns:1fr}}'
 		);
+	}
+
+	public function render_details_meta_box( $post ) {
+		wp_nonce_field( self::DETAILS_NONCE_ACTION, self::DETAILS_NONCE_NAME );
+
+		foreach ( $this->get_property_fields() as $field ) {
+			$key   = $field['key'];
+			$value = get_post_meta( $post->ID, $key, true );
+			$name  = 'jnobles_field_' . $key;
+			$id    = 'jnobles-field-' . $key;
+			?>
+			<div class="jnobles-field">
+				<label for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $field['label'] ); ?></label>
+				<div>
+					<?php if ( 'textarea' === $field['type'] ) : ?>
+						<textarea id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>" rows="4"><?php echo esc_textarea( $value ); ?></textarea>
+					<?php elseif ( 'select' === $field['type'] ) : ?>
+						<select id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>">
+							<option value=""><?php esc_html_e( '— Select —', 'jnobles-property-gallery' ); ?></option>
+							<?php
+							$choices = isset( $field['choices'] ) && is_array( $field['choices'] ) ? $field['choices'] : array();
+							if ( '' !== $value && ! isset( $choices[ $value ] ) ) {
+								$choices[ $value ] = $value;
+							}
+							foreach ( $choices as $choice_value => $choice_label ) :
+								?>
+								<option value="<?php echo esc_attr( $choice_value ); ?>" <?php selected( $value, $choice_value ); ?>><?php echo esc_html( $choice_label ); ?></option>
+							<?php endforeach; ?>
+						</select>
+					<?php elseif ( 'true_false' === $field['type'] ) : ?>
+						<label>
+							<input type="checkbox" id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>" value="1" <?php checked( $value, '1' ); ?> />
+							<?php esc_html_e( 'Featured property', 'jnobles-property-gallery' ); ?>
+						</label>
+					<?php elseif ( 'number' === $field['type'] ) : ?>
+						<input type="number" id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>" value="<?php echo esc_attr( $value ); ?>" step="any" />
+					<?php else : ?>
+						<input type="text" id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>" value="<?php echo esc_attr( $value ); ?>" />
+					<?php endif; ?>
+				</div>
+			</div>
+			<?php
+		}
 	}
 
 	public function render_meta_box( $post ) {
@@ -153,7 +348,7 @@ JS;
 
 		wp_nonce_field( self::NONCE_ACTION, self::NONCE_NAME );
 		?>
-		<p><?php esc_html_e( 'Select multiple images from the WordPress Media Library. Drag-and-drop ordering is not included in this first version.', 'jnobles-property-gallery' ); ?></p>
+		<p><?php esc_html_e( 'Select multiple images from the WordPress Media Library. Drag-and-drop ordering is not included in this version.', 'jnobles-property-gallery' ); ?></p>
 		<input
 			type="hidden"
 			id="jnobles-gallery-ids"
@@ -181,17 +376,25 @@ JS;
 		<?php
 	}
 
-	public function save_gallery( $post_id ) {
-		$nonce = isset( $_POST[ self::NONCE_NAME ] ) ? sanitize_text_field( wp_unslash( $_POST[ self::NONCE_NAME ] ) ) : '';
-		if ( ! wp_verify_nonce( $nonce, self::NONCE_ACTION ) ) {
-			return;
+	private function verify_save_request( $post_id, $nonce_name, $nonce_action ) {
+		$nonce = isset( $_POST[ $nonce_name ] ) ? sanitize_text_field( wp_unslash( $_POST[ $nonce_name ] ) ) : '';
+		if ( ! wp_verify_nonce( $nonce, $nonce_action ) ) {
+			return false;
 		}
 
 		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
-			return;
+			return false;
 		}
 
 		if ( wp_is_post_revision( $post_id ) || ! current_user_can( 'edit_post', $post_id ) ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	public function save_gallery( $post_id ) {
+		if ( ! $this->verify_save_request( $post_id, self::NONCE_NAME, self::NONCE_ACTION ) ) {
 			return;
 		}
 
@@ -218,6 +421,61 @@ JS;
 		}
 	}
 
+	public function save_property_details( $post_id ) {
+		if ( $this->acf_property_group_exists() ) {
+			return;
+		}
+
+		if ( ! $this->verify_save_request( $post_id, self::DETAILS_NONCE_NAME, self::DETAILS_NONCE_ACTION ) ) {
+			return;
+		}
+
+		$int_fields   = array( 'bedrooms', 'bathrooms' );
+		$float_fields = array( 'price_ngn', 'size_sqm', 'lat', 'lng' );
+
+		foreach ( $this->get_property_fields() as $field ) {
+			$key  = $field['key'];
+			$name = 'jnobles_field_' . $key;
+
+			if ( 'true_false' === $field['type'] ) {
+				update_post_meta( $post_id, $key, isset( $_POST[ $name ] ) ? '1' : '0' );
+				continue;
+			}
+
+			$raw = isset( $_POST[ $name ] ) ? wp_unslash( $_POST[ $name ] ) : '';
+
+			if ( in_array( $key, $int_fields, true ) ) {
+				$value = absint( $raw );
+				if ( '' === $raw || null === $raw ) {
+					delete_post_meta( $post_id, $key );
+				} else {
+					update_post_meta( $post_id, $key, $value );
+				}
+			} elseif ( in_array( $key, $float_fields, true ) ) {
+				$raw = is_scalar( $raw ) ? trim( (string) $raw ) : '';
+				if ( '' === $raw || ! is_numeric( $raw ) ) {
+					delete_post_meta( $post_id, $key );
+				} else {
+					update_post_meta( $post_id, $key, (float) $raw );
+				}
+			} elseif ( 'textarea' === $field['type'] ) {
+				$value = sanitize_textarea_field( $raw );
+				if ( '' === $value ) {
+					delete_post_meta( $post_id, $key );
+				} else {
+					update_post_meta( $post_id, $key, $value );
+				}
+			} else {
+				$value = sanitize_text_field( $raw );
+				if ( '' === $value ) {
+					delete_post_meta( $post_id, $key );
+				} else {
+					update_post_meta( $post_id, $key, $value );
+				}
+			}
+		}
+	}
+
 	private function get_gallery_images( $post_id ) {
 		$ids = get_post_meta( $post_id, self::META_KEY, true );
 		if ( ! is_array( $ids ) ) {
@@ -227,10 +485,10 @@ JS;
 		$images = array();
 
 		foreach ( $ids as $id ) {
-			$id          = absint( $id );
-			$url         = wp_get_attachment_image_url( $id, 'full' );
-			$thumbnail   = wp_get_attachment_image_url( $id, 'thumbnail' );
-			$metadata    = wp_get_attachment_metadata( $id );
+			$id        = absint( $id );
+			$url       = wp_get_attachment_image_url( $id, 'full' );
+			$thumbnail = wp_get_attachment_image_url( $id, 'thumbnail' );
+			$metadata  = wp_get_attachment_metadata( $id );
 
 			if ( ! $url ) {
 				continue;
@@ -252,18 +510,51 @@ JS;
 		return $images;
 	}
 
-	public function add_gallery_to_rest_response( $response, $post, $request ) {
+	private function get_property_field_values( $post_id ) {
+		$values     = array();
+		$int_fields   = array( 'bedrooms', 'bathrooms' );
+		$float_fields = array( 'price_ngn', 'size_sqm', 'lat', 'lng' );
+
+		foreach ( $this->get_property_fields() as $field ) {
+			$key = $field['key'];
+			$raw = get_post_meta( $post_id, $key, true );
+
+			if ( 'true_false' === $field['type'] ) {
+				$values[ $key ] = ( '1' === (string) $raw || 1 === $raw || true === $raw );
+			} elseif ( in_array( $key, $int_fields, true ) ) {
+				$values[ $key ] = '' === $raw ? null : (int) $raw;
+			} elseif ( in_array( $key, $float_fields, true ) ) {
+				$values[ $key ] = '' === $raw ? null : (float) $raw;
+			} else {
+				$values[ $key ] = is_scalar( $raw ) ? (string) $raw : '';
+			}
+		}
+
+		return $values;
+	}
+
+	public function add_property_to_rest_response( $response, $post, $request ) {
 		if ( ! isset( $response->data ) || ! is_array( $response->data ) ) {
 			return $response;
 		}
 
 		$gallery = $this->get_gallery_images( $post->ID );
+		$fields  = $this->get_property_field_values( $post->ID );
 
 		$response->data['gallery'] = $gallery;
 
 		if ( ! isset( $response->data['acf'] ) || ! is_array( $response->data['acf'] ) ) {
 			$response->data['acf'] = array();
 		}
+
+		foreach ( $fields as $key => $value ) {
+			$raw = get_post_meta( $post->ID, $key, true );
+			if ( '' === $raw && array_key_exists( $key, $response->data['acf'] ) ) {
+				continue;
+			}
+			$response->data['acf'][ $key ] = $value;
+		}
+
 		$response->data['acf']['gallery'] = $gallery;
 
 		return $response;
